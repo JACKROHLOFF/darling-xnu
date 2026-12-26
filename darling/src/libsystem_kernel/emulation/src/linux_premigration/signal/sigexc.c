@@ -157,6 +157,8 @@ void sigexc_altstack_app_view(struct linux_stack* stack)
 		return;
 	if ((stack->ss_flags & LINUX_SS_DISABLE) && !(state->parked.ss_flags & LINUX_SS_DISABLE))
 		*stack = state->parked;
+	if ((stack->ss_flags & LINUX_SS_AUTODISARM) && !(state->parked.ss_flags & LINUX_SS_DISABLE))
+		*stack = state->parked;
 	if (!(stack->ss_flags & LINUX_SS_DISABLE) && stack->ss_sp == state->darling.ss_sp)
 	{
 		stack->ss_sp = NULL;
@@ -168,7 +170,6 @@ void sigexc_altstack_app_view(struct linux_stack* stack)
 // void sigexc_call_on_stack(uintptr_t sp, void (*fn)(void*), void* arg): calls fn(arg) with the stack
 // pointer set to sp (16-byte aligned) and returns on the caller's stack. The frame pointer links fn's
 // frames to the caller's, so backtraces go through.
-void sigexc_call_on_stack(uintptr_t sp, void (*fn)(void*), void* arg);
 __asm__(
 	".text\n"
 	".private_extern _sigexc_call_on_stack\n"
@@ -1622,20 +1623,47 @@ void sigexc_thread_setup(void)
 	LINUX_SYSCALL(__NR_sigaltstack, &newstack, NULL);
 }
 
-// Not called at the moment.
-void sigexc_thread_exit(void)
+void sigexc_thread_exiting(void)
 {
 	struct sigexc_thread_state* state = thread_state();
-	if (state == NULL)
+	struct linux_stack current;
+	if (state == NULL || LINUX_SYSCALL(__NR_sigaltstack, NULL, &current) != 0)
 		return;
 
+	// Fails if the thread exits from a handler that runs on the application's alternate stack, or if
+	// the loader does not implement the flag for an emulated guest: the stack then stays mapped.
+	struct linux_stack marked = state->darling;
+	marked.ss_flags = LINUX_SS_AUTODISARM;
+	if (LINUX_SYSCALL(__NR_sigaltstack, &marked, NULL) != 0)
+		return;
+
+	// what the application sees, see sigexc_altstack_app_view()
+	if (!(current.ss_flags & LINUX_SS_DISABLE))
+	{
+		state->parked = current;
+		if (current.ss_sp == state->darling.ss_sp)
+			state->parked.ss_flags = LINUX_SS_DISABLE;
+	}
+}
+
+bool sigexc_exiting_altstack_set(const struct linux_stack* stack)
+{
+	struct linux_stack current;
+	if (LINUX_SYSCALL(__NR_sigaltstack, NULL, &current) != 0 || !(current.ss_flags & LINUX_SS_AUTODISARM))
+		return false;
+	thread_state()->parked = *stack;
+	return true;
+}
+
+bool sigexc_take_exiting_stack(void** mapping, unsigned long* length)
+{
 	const struct linux_stack off = { .ss_sp = NULL, .ss_flags = LINUX_SS_DISABLE, .ss_size = 0 };
 	struct linux_stack current;
-	if (LINUX_SYSCALL(__NR_sigaltstack, NULL, &current) == 0 && current.ss_sp == state->darling.ss_sp)
-		LINUX_SYSCALL(__NR_sigaltstack, &off, NULL);
+	if (LINUX_SYSCALL(__NR_sigaltstack, NULL, &current) != 0 || !(current.ss_flags & LINUX_SS_AUTODISARM)
+			|| LINUX_SYSCALL(__NR_sigaltstack, &off, NULL) != 0)
+		return false;
 
-	size_t size = state->darling.ss_size;
-	char* mapping = (char*) state->darling.ss_sp - SIGEXC_STATE_SIZE - SIGEXC_THREAD_GUARD;
-	_pthread_setspecific_direct(__PTK_DARLING_SIGEXC_SIGNAL, (void*) (uintptr_t) guard_signal());
-	sys_munmap(mapping, SIGEXC_THREAD_GUARD + SIGEXC_STATE_SIZE + size);
+	*mapping = (char*) current.ss_sp - SIGEXC_STATE_SIZE - SIGEXC_THREAD_GUARD;
+	*length = SIGEXC_THREAD_GUARD + SIGEXC_STATE_SIZE + current.ss_size;
+	return true;
 }

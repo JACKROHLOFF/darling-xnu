@@ -8,6 +8,7 @@
 #define BSD_SS_DISABLE 4
 #define LINUX_SS_ONSTACK 1
 #define LINUX_SS_DISABLE 2
+#define LINUX_SS_AUTODISARM ((int) (1U << 31))
 
 struct bsd_stack
 {

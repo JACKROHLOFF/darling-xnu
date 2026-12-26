@@ -54,6 +54,9 @@ long sys_sigaltstack(const struct bsd_stack* ss, struct bsd_stack* oss)
 	lss.ss_flags = (ss->ss_flags & BSD_SS_DISABLE) ? LINUX_SS_DISABLE : 0;
 	lss.ss_size = ss->ss_size;
 
+	if (sigexc_exiting_altstack_set(&lss))
+		return 0;
+
 	sigexc_altstack_will_change();
 
 	ret = LINUX_SYSCALL(__NR_sigaltstack, &lss, NULL);

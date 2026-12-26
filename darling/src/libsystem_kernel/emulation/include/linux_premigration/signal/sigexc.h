@@ -79,6 +79,23 @@ struct linux_ucontext;
 void restart_if_in_restartable_range(struct linux_ucontext* ctxt);
 
 void sigexc_thread_setup(void);
-void sigexc_thread_exit(void);
+
+// Called once a thread has begun to exit and no longer takes signals, while its TSD is still valid.
+// Makes Darling's alternate stack the one Linux knows again, marked with SS_AUTODISARM, which
+// sigaltstack() never sets for an application. The mark is kept by Linux, so that the stack can
+// still be found when a joiner has already freed the thread's TSD.
+void sigexc_thread_exiting(void);
+
+// The memory of the calling thread's alternate stack, marked by sigexc_thread_exiting(). It is no
+// longer installed afterwards, and the caller has to unmap it. Does not use the TSD. Returns false,
+// and changes nothing, if there is no marked stack.
+bool sigexc_take_exiting_stack(void** mapping, unsigned long* length);
+
+// sigaltstack() of a thread that is exiting: records the application's stack for later queries,
+// without installing it. Returns false if the thread is not exiting.
+bool sigexc_exiting_altstack_set(const struct linux_stack* stack);
+
+// see sigexc.c
+void sigexc_call_on_stack(uintptr_t sp, void (*fn)(void*), void* arg);
 
 #endif // _SIGEXC_H

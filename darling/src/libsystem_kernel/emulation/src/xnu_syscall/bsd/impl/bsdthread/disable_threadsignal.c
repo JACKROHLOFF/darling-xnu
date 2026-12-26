@@ -9,6 +9,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/pthread_canceled.h>
+#include <darling/emulation/linux_premigration/signal/sigexc.h>
 
 #ifndef SIG_BLOCK
 #	define SIG_BLOCK	1
@@ -25,5 +26,9 @@ long sys_disable_threadsignal(int disable)
 	sys_pthread_canceled(2);
 
 	// Signal config is per-thread on Linux
-	return sys_sigprocmask(SIG_BLOCK, &set, NULL);
+	long ret = sys_sigprocmask(SIG_BLOCK, &set, NULL);
+
+	// libpthread calls this first when a thread exits
+	sigexc_thread_exiting();
+	return ret;
 }
