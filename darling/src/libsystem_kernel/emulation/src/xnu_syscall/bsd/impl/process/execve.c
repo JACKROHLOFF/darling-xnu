@@ -223,7 +223,7 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 	if (ret < 0)
 		return errno_linux_to_bsd(ret);
 
-	char shebang[256];
+	char shebang[512]; // XNU's IMG_SHSIZE
 	int fd = sys_open_nocancel(fname, BSD_O_RDONLY, 0);
 	if (fd < 0)
 		return fd;
@@ -313,36 +313,29 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 
 	if (is_script)
 	{
-		char *nl, *interp, *arg;
+		// XNU's exec_shell_imgact() and exec_extract_strings(): the line ends at a line feed or at a '#', and every word after
+		// the interpreter is an argument of its own. Linux hands the rest of the line on as one argument.
+		char *end, *interp;
 		const char** modargvp;
-		int i, j;
+		int i, j, words = 0;
 
-		nl = memchr(shebang, '\n', ret);
-		if (!nl)
+		for (i = 2; i < ret && shebang[i] != '\n' && shebang[i] != '#'; i++)
+			continue;
+		if (i == ret)
+			return -ENOEXEC;
+		end = &shebang[i];
+		*end = '\0';
+
+		for (interp = &shebang[2]; *interp == ' ' || *interp == '\t'; interp++)
+			continue;
+		if (interp == end)
 			return -ENOEXEC;
 
-		*nl = '\0';
-		for (i = 2; isspace(shebang[i]); i++)
-			continue;
-
-		interp = &shebang[i];
-
-		for (i = 0; !isspace(interp[i]) && interp[i]; i++)
-			continue;
-
-		if (interp[i] == '\0')
-			arg = NULL;
-		else
-			arg = &interp[i];
-
-		if (arg != NULL)
-		{
-			*arg = '\0'; // terminate interp
-			arg++;
-			while (isspace(*arg) && *arg)
-				arg++;
-			if (*arg == '\0')
-				arg = NULL; // no argument, just whitespace
+		for (char* c = interp; c < end; c++) {
+			if (*c == ' ' || *c == '\t')
+				*c = '\0';
+			else if (c == interp || c[-1] == '\0')
+				words++;
 		}
 
 		// Count original arguments
@@ -350,16 +343,18 @@ long sys_execve_with_spawn_options(const char* fname, const char** argvp, const 
 		while (argvp[orig_argc])
 			orig_argc++;
 
-		// Allocate a new argvp: mldr_path, interp (vc.path), [arg], fname,
-		// argvp[1..orig_argc-1], NULL. That is at most orig_argc + 4 entries,
-		// or 5 when the caller passed an empty argv.
-		modargvp = (const char**) __builtin_alloca(sizeof(void*) * (orig_argc + 5));
+		// Allocate a new argvp: mldr_path, interp (vc.path), its arguments, fname,
+		// argvp[1..orig_argc-1], NULL. That is at most orig_argc + words + 3 entries,
+		// or 4 more than the words when the caller passed an empty argv.
+		modargvp = (const char**) __builtin_alloca(sizeof(void*) * (orig_argc + words + 4));
 
 		i = 0;
 		modargvp[i++] = mldr_path;
 		modargvp[i++] = vc.path; // expanded later
-		if (arg != NULL)
-			modargvp[i++] = arg;
+		for (char* c = interp + strlen(interp); c < end; c++) {
+			if (*c != '\0' && c[-1] == '\0')
+				modargvp[i++] = c;
+		}
 		modargvp[i++] = fname;
 
 		// Append original arguments (skipping argvp[0])
